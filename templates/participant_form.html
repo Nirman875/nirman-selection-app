@@ -1,0 +1,39 @@
+{% extends "base.html" %}{% block content %}
+<section class="panel"><div class="toolbar"><div><h2>{% if not pid %}Add participant{% else %}Participant details{% endif %}</h2><p class="muted">Participant ID: {{ pid or 'Generated when saved' }} · Changes are logged.</p>
+{% if pid and user.role=='Associate' %}<p class="muted">Save the interview date/time and assign an Interviewer. The scheduled task will then appear in that Interviewer's login.</p>{% endif %}</div><a class="btn" href="{{ url_for('participants') }}">Back to participants</a></div>
+<form method="post" action="{{ url_for('save_participant') }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="participant_id" value="{{ pid }}">
+<div class="formgrid">
+{% for key in headers if key not in ['Participant ID','Created At','Updated At','Updated By'] %}
+{% set editable = (user.role=='Admin') or (user.role=='Associate' and key in ['Name','Mobile','Email','College','Location','Application Date','Interview Date & Time','Interview Panel','Assigned Interviewer','Assigned Interviewer Email','Participant Call Status','Panel Notification Status','Selection Call Status','Pre-read PDF Status','Batch Confirmation','Fee Status','Fee Follow-up Date','Selected Batch','Next Action','Next Action Due Date','Notes']) or (user.role=='Interviewer' and pid and key in ['Interview Result','Notes']) %}
+{% if editable %}
+<div class="field {% if key=='Notes' or key=='Interview Panel' %}full{% endif %}">
+<label for="f_{{ loop.index }}">{{ key }}</label>
+{% if key in ['Assigned Person Email'] and user.role=='Admin' %}
+<select id="f_{{ loop.index }}" name="{{ key }}" {% if user.role=='Interviewer' and not pid %}required{% endif %}><option value="">Select Associate</option>{% for m in team_users %}{% if m.role=='Associate' %}<option value="{{ m.email }}" {% if data.get(key,'')|lower==m.email|lower %}selected{% endif %}>{{ m.name }} — {{ m.email }}</option>{% endif %}{% endfor %}</select>
+{% elif key in ['Assigned Interviewer Email'] and (user.role=='Admin' or user.role=='Associate') %}
+<select id="f_{{ loop.index }}" name="{{ key }}"><option value="">Select Interviewer</option>{% for m in team_users %}{% if m.role=='Interviewer' %}<option value="{{ m.email }}" {% if data.get(key,'')|lower==m.email|lower %}selected{% endif %}>{{ m.name }} — {{ m.email }}</option>{% endif %}{% endfor %}</select>
+{% elif key=='Interview Panel' %}
+<select id="f_{{ loop.index }}" name="{{ key }}"><option value="">— Select panel —</option>{% for opt in PANELS %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
+{% elif key in ['Notes'] %}
+<textarea id="f_{{ loop.index }}" name="{{ key }}">{{ data.get(key,'') }}</textarea>
+{% elif key in ['Interview Date & Time'] %}
+<input id="f_{{ loop.index }}" type="datetime-local" name="{{ key }}" value="{{ data.get(key,'')[:16].replace(' ','T') }}">
+{% elif key in ['Application Date','Fee Follow-up Date','Next Action Due Date'] %}
+<input id="f_{{ loop.index }}" type="date" name="{{ key }}" value="{{ data.get(key,'')[:10] }}">
+{% elif key in ['Interview Attendance'] %}
+<select id="f_{{ loop.index }}" name="{{ key }}"><option value="">— Select —</option>{% for opt in ['Not scheduled','Scheduled','Rescheduled','Completed','Did Not Turn Up'] %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
+{% elif key in ['Interview Result'] %}
+<select id="f_{{ loop.index }}" name="{{ key }}"><option value="">Pending (no result yet)</option>{% for opt in RESULTS %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
+{% elif key in ['Fee Status'] %}
+<select id="f_{{ loop.index }}" name="{{ key }}"><option value="">— Select —</option>{% for opt in ['Not discussed','Pending','Partially paid','Paid','Not committed','Waived','Moved to next batch','Removed'] %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
+{% elif key in ['Selection Call Status','Participant Call Status','Pre-read PDF Status','Batch Confirmation','Panel Notification Status'] %}
+<select id="f_{{ loop.index }}" name="{{ key }}"><option value="">— Select —</option>{% for opt in ['Not started','Pending','Attempted','Completed','Confirmed','No response','Rejected','Not committed','Sent','Yes','No'] %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
+{% else %}
+<input id="f_{{ loop.index }}" name="{{ key }}" value="{{ data.get(key,'') }}" {% if key=='Name' and not pid %}required{% endif %}>
+{% endif %}</div>
+{% else %}
+{% if data.get(key) %}<div class="field {% if key=='Schedule History' %}full{% endif %}"><label>{{ key }}</label><div style="white-space:pre-line">{{ data.get(key) }}</div></div>{% endif %}
+{% endif %}
+{% endfor %}
+</div><div class="toolbar"><button class="primary" type="submit">Save changes</button>{% if pid %}<a class="btn" href="{{ url_for('history',pid=pid) }}">View activity history</a>{% endif %}</div></form></section>
+{% endblock %}
