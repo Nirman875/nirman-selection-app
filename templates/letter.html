@@ -1,0 +1,10 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Confirmation - {{ d.get('Name','') }}</title>
+<style>body{font:16px/1.7 Georgia,serif;max-width:720px;margin:40px auto;padding:0 24px;color:#222}.logo{height:70px}.bar{margin:20px 0;padding:10px;background:#eef5ea;border-radius:8px;font:14px system-ui}h1{font-size:22px;color:#174b3b}@media print{.bar{display:none}}</style></head><body>
+<div class="bar">To save as PDF: click <button onclick="window.print()">Print / Save as PDF</button> and choose "Save as PDF". Then attach the PDF to your mail.</div>
+<img class="logo" src="{{ url_for('static', filename='nirman_logo.png') }}" alt="NIRMAN" onerror="this.style.display='none'">
+<h1>Workshop Participation Confirmation</h1>
+<p>Date: {{ today_ist().strftime('%d %B %Y') }}</p>
+<p>Dear {{ d.get('Name','') }},</p>
+<p>We are happy to confirm your participation in the NIRMAN workshop{% if d.get('Selected Batch') %} ({{ d['Selected Batch'] }}){% endif %}.{% if d.get('Fee Received On') %} Your fee payment was received on {{ d['Fee Received On'] }}.{% endif %}</p>
+<p>Please keep the pre-reading material shared with you ready before the workshop. We look forward to meeting you.</p>
+<p>Warm regards,<br>Team NIRMAN<br>Youth for Purposeful Life</p></body></html>

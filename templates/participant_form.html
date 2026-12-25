@@ -4,7 +4,7 @@
 <form method="post" action="{{ url_for('save_participant') }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="participant_id" value="{{ pid }}">
 <div class="formgrid">
 {% for key in headers if key not in ['Participant ID','Created At','Updated At','Updated By'] %}
-{% set editable = (user.role=='Admin') or (user.role=='Associate' and key in ['Name','Mobile','Email','College','Location','Application Date','Interview Date & Time','Interview Panel','Assigned Interviewer','Assigned Interviewer Email','Participant Call Status','Panel Notification Status','Selection Call Status','Pre-read PDF Status','Batch Confirmation','Fee Status','Fee Follow-up Date','Selected Batch','Next Action','Next Action Due Date','Notes']) or (user.role=='Interviewer' and pid and key in ['Interview Result','Notes']) %}
+{% set editable = (user.role=='Admin') or (user.role=='Associate' and key in ['Name','Mobile','Email','College','Location','Application Date','Interview Date & Time','Interview Panel','Assigned Interviewer Email','Notes']) or (user.role=='Interviewer' and pid and key in ['Interview Result','Notes']) %}
 {% if editable %}
 <div class="field {% if key=='Notes' or key=='Interview Panel' %}full{% endif %}">
 <label for="f_{{ loop.index }}">{{ key }}</label>
@@ -12,13 +12,15 @@
 <select id="f_{{ loop.index }}" name="{{ key }}" {% if user.role=='Interviewer' and not pid %}required{% endif %}><option value="">Select Associate</option>{% for m in team_users %}{% if m.role=='Associate' %}<option value="{{ m.email }}" {% if data.get(key,'')|lower==m.email|lower %}selected{% endif %}>{{ m.name }} — {{ m.email }}</option>{% endif %}{% endfor %}</select>
 {% elif key in ['Assigned Interviewer Email'] and (user.role=='Admin' or user.role=='Associate') %}
 <select id="f_{{ loop.index }}" name="{{ key }}"><option value="">Select Interviewer</option>{% for m in team_users %}{% if m.role=='Interviewer' %}<option value="{{ m.email }}" {% if data.get(key,'')|lower==m.email|lower %}selected{% endif %}>{{ m.name }} — {{ m.email }}</option>{% endif %}{% endfor %}</select>
+{% elif key=='Stage' %}
+<select id="f_{{ loop.index }}" name="{{ key }}">{% for opt in ['Interview','Selection Call','Fees Call','Fee Collection','Final Confirmation','Confirmed','Closed'] %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
 {% elif key=='Interview Panel' %}
 <select id="f_{{ loop.index }}" name="{{ key }}"><option value="">— Select panel —</option>{% for opt in PANELS %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
 {% elif key in ['Notes'] %}
 <textarea id="f_{{ loop.index }}" name="{{ key }}">{{ data.get(key,'') }}</textarea>
 {% elif key in ['Interview Date & Time'] %}
 <input id="f_{{ loop.index }}" type="datetime-local" name="{{ key }}" value="{{ data.get(key,'')[:16].replace(' ','T') }}">
-{% elif key in ['Application Date','Fee Follow-up Date','Next Action Due Date'] %}
+{% elif key in ['Application Date','Fee Follow-up Date','Next Action Due Date','Selected Date','Selection Call Due','Selection Call Done On','Fees Call Due','Fees Call Done On','Fee Deadline','Fee Received On','Final Confirmation Due','Confirmation Mail Sent On','Confirmed On'] %}
 <input id="f_{{ loop.index }}" type="date" name="{{ key }}" value="{{ data.get(key,'')[:10] }}">
 {% elif key in ['Interview Attendance'] %}
 <select id="f_{{ loop.index }}" name="{{ key }}"><option value="">— Select —</option>{% for opt in ['Not scheduled','Scheduled','Rescheduled','Completed','Did Not Turn Up'] %}<option {% if data.get(key,'')==opt %}selected{% endif %}>{{ opt }}</option>{% endfor %}</select>
