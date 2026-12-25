@@ -287,6 +287,8 @@ def dashboard():
     user = current_user()
     if user["role"] == "Interviewer":
         return redirect(url_for("my_interviews"))
+    if user["role"] == "Associate":
+        return redirect(url_for("assoc_interviews"))
     rows = participant_rows(user)
     all_data = [data for _, data in rows]
     t0 = today_ist(); work_today = []; interview_alerts = 0
@@ -396,7 +398,10 @@ def followups():
 def new_participant():
     with db() as con:
         team_users=con.execute("SELECT email,name,role FROM users WHERE active=1 ORDER BY name").fetchall()
-    return render_template("participant_form.html", data={}, pid="", headers=PARTICIPANT_HEADERS, user=current_user(), team_users=team_users)
+    user=current_user()
+    if user["role"] == "Associate":
+        return render_template("add_participant.html", interviewers=[u for u in team_users if u["role"] == "Interviewer"])
+    return render_template("participant_form.html", data={}, pid="", headers=PARTICIPANT_HEADERS, user=user, team_users=team_users)
 
 @app.route("/participant/<path:pid>")
 @login_required
@@ -972,8 +977,9 @@ def p_action(pid):
             if old and (old != dt or prev):
                 line = f"{now_iso()[:16].replace('T',' ')} - {old.replace('T',' ')} -> {dt.replace('T',' ')}" + (f" (previous result: {prev})" if prev else "") + f" by {user['name']}"
                 d["Schedule History"] = (str(d.get("Schedule History", "")) + "\n" + line).strip()
-            d.update({"Interview Date & Time": dt, "Interview Panel": panel, "Assigned Interviewer": u["name"], "Assigned Interviewer Email": iv,
+            d.update({"Interview Date & Time": dt, "Assigned Interviewer": u["name"], "Assigned Interviewer Email": iv,
                       "Interview Result": "", "Interview Attendance": "Rescheduled" if old else "Scheduled", "Interviewer Seen": "", "Next Action": "Conduct interview"})
+            if panel: d["Interview Panel"] = panel
             con.execute("UPDATE participants SET assigned_interviewer_email=? WHERE participant_id=?", (iv, pid))
             msg = f"Interview set for {dt.replace('T',' ')} with {u['name']}"
         else:
