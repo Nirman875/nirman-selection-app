@@ -42,7 +42,10 @@ PARTICIPANT_HEADERS = [
     "Panel Notification Status", "Interview Attendance", "Interview Result",
     "Selection Call Status", "Pre-read PDF Status", "Batch Confirmation",
     "Fee Status", "Fee Follow-up Date", "Selected Batch", "Next Action",
-    "Next Action Due Date", "Notes", "Schedule History", "Created At", "Updated At", "Updated By"
+    "Next Action Due Date", "Notes", "Schedule History",
+    "Stage", "Selected Date", "Selection Call Due", "Selection Call Done On", "Fees Call Due", "Fees Call Done On",
+    "Fee Deadline", "Fee Received On", "Fee Amount", "Final Confirmation Due", "Confirmation Mail Sent On", "Confirmed On", "Closed Reason",
+    "Created At", "Updated At", "Updated By"
 ]
 RESULTS = ["Selected", "Rejected", "On Hold", "Did Not Turn Up"]   # the only 4 outcomes (BRD)
 RESULTS_L = {r.lower() for r in RESULTS}
@@ -55,12 +58,8 @@ ALIASES = {
     "College": {"college","collegename","institution","institute","university","organization"},
     "Location": {"location","city","district","place","address"},
 }
-ASSOCIATE_EDIT = {"Name","Mobile","Email","College","Location","Application Date",
-    "Interview Date & Time", "Interview Panel", "Assigned Interviewer", "Assigned Interviewer Email",
-    "Participant Call Status", "Panel Notification Status", "Selection Call Status", "Pre-read PDF Status",
-    "Batch Confirmation", "Fee Status", "Fee Follow-up Date", "Selected Batch",
-    "Next Action", "Next Action Due Date", "Notes"
-}
+ASSOCIATE_EDIT = {"Name","Mobile","Email","College","Location","Application Date","Interview Date & Time","Interview Panel",
+    "Assigned Interviewer","Assigned Interviewer Email","Notes"}
 INTERVIEWER_EDIT = {"Interview Result", "Notes"}
 # Interviewers may register a new participant and route it to an Associate.
 INTERVIEWER_CREATE = {
@@ -118,6 +117,15 @@ def init_db():
         );
         CREATE INDEX IF NOT EXISTS idx_participant_associate ON participants(assigned_person_email);
         CREATE INDEX IF NOT EXISTS idx_participant_interviewer ON participants(assigned_interviewer_email);
+        CREATE TABLE IF NOT EXISTS comments(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            participant_id TEXT NOT NULL,
+            timestamp TEXT NOT NULL,
+            user_name TEXT NOT NULL,
+            user_role TEXT NOT NULL DEFAULT '',
+            text TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_comment_participant ON comments(participant_id);
         CREATE INDEX IF NOT EXISTS idx_log_participant ON activity_log(participant_id);
         """)
         # First-run admin creation only; force a unique initial password from environment.
@@ -172,21 +180,15 @@ def json_data(row):
     return json.loads(row["data_json"])
 
 def allowed_participant(user, row):
+    """Admin sees everything. Associate sees only the participants they own.
+    Interviewer sees only the participants assigned to them for interview."""
+    email = user["email"].lower()
     if user["role"] == "Admin":
         return True
     if user["role"] == "Associate":
-        return True
+        return (row["assigned_person_email"] or "").lower() == email
     if user["role"] == "Interviewer":
-        assigned = (row["assigned_interviewer_email"] or "").lower() == user["email"].lower()
-        # Keep records visible to the Interviewer who originally entered them,
-        # even while an Associate is arranging the interview. This is a separate
-        # visibility rule; it does not make that Interviewer the current assignee.
-        try:
-            record = json.loads(row["data_json"] or "{}")
-        except (TypeError, ValueError, KeyError):
-            record = {}
-        created_by = str(record.get("Created By Email", "")).lower()
-        return assigned or created_by == user["email"].lower()
+        return (row["assigned_interviewer_email"] or "").lower() == email
     return False
 
 def norm_mobile(v):
@@ -241,7 +243,9 @@ def csrf_protect():
 
 @app.context_processor
 def inject_globals():
-    return {"current_user": current_user(), "csrf_token": ensure_csrf(), "app_name": "NIRMAN Selection Management", "PANELS": PANELS, "RESULTS": RESULTS}
+    u = current_user()
+    return {"current_user": u, "csrf_token": ensure_csrf(), "app_name": "NIRMAN Selection Management", "PANELS": PANELS, "RESULTS": RESULTS,
+            "STAGE_INFO": STAGE_INFO, "nav_counts": (stage_counts(u) if u and u["role"] in ("Admin", "Associate") else {})}
 
 @app.route("/login", methods=["GET","POST"])
 def login():
@@ -281,8 +285,22 @@ def logout():
 @login_required
 def dashboard():
     user = current_user()
+    if user["role"] == "Interviewer":
+        return redirect(url_for("my_interviews"))
     rows = participant_rows(user)
     all_data = [data for _, data in rows]
+    t0 = today_ist(); work_today = []; interview_alerts = 0
+    for dd_ in all_data:
+        st_ = stage_of(dd_); inf_ = STAGE_INFO.get(st_)
+        if inf_ and inf_["due"]:
+            due_ = parse_d(dd_.get(inf_["due"]))
+            if due_ is None or due_ <= t0:
+                work_today.append({"pid": dd_.get("Participant ID",""), "name": dd_.get("Name",""), "mobile": dd_.get("Mobile",""), "stage": st_, "slug": inf_["slug"],
+                                   "due": dd_.get(inf_["due"],""), "badge": due_badge(dd_.get(inf_["due"],""))})
+        elif st_ == "Interview":
+            if str(dd_.get("Interview Result","")).strip() in ("On Hold","Did Not Turn Up") or not str(dd_.get("Interview Date & Time","")).strip() or not str(dd_.get("Assigned Interviewer Email","")).strip():
+                interview_alerts += 1
+    work_today.sort(key=lambda x: x["due"] or "0000")
     active = [d for d in all_data if not is_rejected(d)]
     rejected = [d for d in all_data if is_rejected(d)]
     selected = [d for d in all_data if str(d.get("Interview Result", "")).strip().lower() == "selected"]
@@ -326,7 +344,7 @@ def dashboard():
                 interviewer_completed.append(data)
     return render_template("dashboard.html", user=user, total=len(all_data), active=len(active),
                            rejected=len(rejected), selected=len(selected), pending=len(pending), due=len(due),
-                           recent=all_data[:8], team_summary=team_summary,
+                           recent=all_data[:8], team_summary=team_summary, stage_counts=stage_counts(user), work_today=work_today, interview_alerts=interview_alerts,
                            waiting_scheduling=waiting_scheduling, upcoming_interviews=upcoming_interviews,
                            interviewer_completed=interviewer_completed)
 
@@ -396,6 +414,7 @@ def edit_participant(pid):
 @login_required
 def save_participant():
     user=current_user()
+    if user["role"] == "Interviewer": abort(403)   # interviewers submit results from My interviews
     pid=request.form.get("participant_id","").strip()
     is_new = not bool(pid)
     before = {}
@@ -412,7 +431,7 @@ def save_participant():
     for key in PARTICIPANT_HEADERS:
         if key in {"Participant ID","Created At","Updated At","Updated By"}: continue
         editable = can_edit_field(user["role"], key)
-        if is_new and user["role"] == "Associate" and (key in BASE_FIELDS or key == "Notes"):
+        if is_new and user["role"] == "Associate" and (key in BASE_FIELDS or key in {"Notes","Interview Date & Time","Interview Panel","Assigned Interviewer Email"}):
             editable = True
         # An Interviewer who originally added the record can keep viewing it,
         # but only the currently assigned Interviewer may submit interview attendance/result.
@@ -431,7 +450,7 @@ def save_participant():
                              ("Assigned Interviewer Email","Interviewer","Assigned Interviewer")]
     elif is_new and user["role"] == "Interviewer":
         assignment_checks = [("Assigned Person Email","Associate","Assigned Person")]
-    elif not is_new and user["role"] == "Associate":
+    elif user["role"] == "Associate":
         assignment_checks = [("Assigned Interviewer Email","Interviewer","Assigned Interviewer")]
     if assignment_checks:
         with db() as con:
@@ -455,9 +474,14 @@ def save_participant():
             return redirect(url_for("new_participant"))
         if user["role"] == "Associate":
             data["Assigned Person Email"] = user["email"]; data["Assigned Person"] = user["name"]
-        data["Interview Attendance"] = "Not scheduled"
         data["Interview Result"] = ""
-        data["Next Action"] = "Schedule interview"
+        data["Stage"] = "Interview"
+        if user["role"] == "Associate" and (not str(data.get("Mobile","")).strip() or not str(data.get("Interview Date & Time","")).strip() or not str(data.get("Assigned Interviewer Email","")).strip()):
+            flash("Please fill Name, Mobile, Interview date & time and the Interviewer.", "error"); return redirect(url_for("new_participant"))
+        if str(data.get("Interview Date & Time","")).strip() and str(data.get("Assigned Interviewer Email","")).strip():
+            data["Interview Attendance"] = "Scheduled"; data["Next Action"] = "Conduct interview"; data["Panel Notification Status"] = "Pending"
+        else:
+            data["Interview Attendance"] = "Not scheduled"; data["Next Action"] = "Schedule interview"
     if is_new:
         # Preserve originator for traceability, even when current ownership changes.
         data["Created By Email"] = user["email"]
@@ -517,6 +541,8 @@ def save_participant():
         flash("Interview schedule saved. The participant is now visible in the assigned Interviewer's login.", "success")
     else:
         flash("Participant saved successfully.", "success")
+    if is_new and user["role"] in {"Admin","Associate"}:
+        return redirect(url_for("assoc_interviews"))
     return redirect(url_for("edit_participant",pid=pid))
 
 @app.route("/history")
@@ -647,7 +673,9 @@ def import_data():
                             skipped_blank+=1; continue
                         pid=data.get("Participant ID","").strip()
                         now=now_iso()
-                        exists=con.execute("SELECT id FROM participants WHERE participant_id=?",(pid,)).fetchone() if pid else None
+                        exists=con.execute("SELECT id,assigned_person_email FROM participants WHERE participant_id=?",(pid,)).fetchone() if pid else None
+                        if exists and user["role"]=="Associate" and (exists["assigned_person_email"] or "").lower()!=user["email"].lower():
+                            skipped_dup+=1; dup_names.append(data.get("Name","") or pid); continue
                         if exists and not replace:
                             skipped_dup+=1; dup_names.append(data.get("Name","") or pid); continue
                         if not exists:
@@ -658,8 +686,9 @@ def import_data():
                             pid="NIR-IMP-"+secrets.token_hex(4).upper(); data["Participant ID"]=pid
                         if not exists:
                             data.setdefault("Interview Attendance","Not scheduled"); data.setdefault("Next Action","Schedule interview")
+                            if not data.get("Stage"): data["Stage"]="Interview"
                             data["Interview Result"]=data.get("Interview Result","") if data.get("Interview Result") in RESULTS else ""
-                            if not data.get("Assigned Person Email") and user["role"]=="Associate":
+                            if user["role"]=="Associate":
                                 data["Assigned Person Email"]=user["email"]; data["Assigned Person"]=user["name"]
                         ap=str(data.get("Assigned Person Email","")).strip().lower()
                         ai=str(data.get("Assigned Interviewer Email","")).strip().lower()
@@ -702,8 +731,9 @@ def import_data():
 @app.route("/export.csv")
 @roles_required("Admin", "Associate")
 def export_csv():
+    user=current_user()
     with db() as con:
-        rows=con.execute("SELECT data_json FROM participants ORDER BY id").fetchall()
+        rows=[r for r in con.execute("SELECT * FROM participants ORDER BY id").fetchall() if allowed_participant(user,r)]
     output=io.StringIO()
     writer=csv.DictWriter(output,fieldnames=PARTICIPANT_HEADERS,extrasaction="ignore")
     writer.writeheader()
@@ -711,6 +741,337 @@ def export_csv():
         data=json.loads(row["data_json"])
         writer.writerow({h:data.get(h,"") for h in PARTICIPANT_HEADERS})
     return send_file(io.BytesIO(output.getvalue().encode("utf-8-sig")),mimetype="text/csv",as_attachment=True,download_name="NIRMAN_Participants_Export.csv")
+
+@app.route("/export.xlsx")
+@roles_required("Admin", "Associate")
+def export_xlsx():
+    from openpyxl import Workbook
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+    user=current_user()
+    wb=Workbook(); ws=wb.active; ws.title="Participants"
+    head_font=Font(name="Arial",bold=True,color="FFFFFF"); head_fill=PatternFill("solid",fgColor="174B3B")
+    def sheet(ws, headers, rows):
+        ws.append(headers)
+        for c in ws[1]:
+            c.font=head_font; c.fill=head_fill; c.alignment=Alignment(vertical="center",wrap_text=True)
+        for r in rows: ws.append([("" if v is None else str(v)) for v in r])
+        for i,h in enumerate(headers,1):
+            longest=max([len(str(h))]+[len(str(ws.cell(row=r,column=i).value or "")) for r in range(2,min(ws.max_row,200)+1)])
+            ws.column_dimensions[get_column_letter(i)].width=min(max(12,longest+2),45)
+        ws.freeze_panes="A2"; ws.auto_filter.ref=ws.dimensions
+        for row in ws.iter_rows(min_row=2):
+            for c in row: c.font=Font(name="Arial",size=10)
+    with db() as con:
+        rows=[r for r in con.execute("SELECT * FROM participants ORDER BY id").fetchall() if allowed_participant(user,r)]
+        data=[json.loads(r["data_json"]) for r in rows]
+        sheet(ws, PARTICIPANT_HEADERS, [[d.get(h,"") for h in PARTICIPANT_HEADERS] for d in data])
+        if user["role"]=="Admin":
+            logs=con.execute("SELECT timestamp,participant_id,action,user_name,user_email,details FROM activity_log ORDER BY id").fetchall()
+            sheet(wb.create_sheet("ActivityLog"), ["Timestamp","Participant ID","Action","User Name","User Email","Details"], [list(l) for l in logs])
+    buf=io.BytesIO(); wb.save(buf); buf.seek(0)
+    return send_file(buf,mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",as_attachment=True,download_name="NIRMAN_Participants_Export.xlsx")
+
+# ===================== Simple stage pipeline =====================
+from datetime import date, timezone
+IST = timezone(timedelta(hours=5, minutes=30))
+SELECTION_CALL_DAYS = 2   # selection call = 2 days after the interview result "Selected"
+FEES_CALL_DAYS = 1        # fees call = next day after the selection call
+BUFFER_DAYS = 7           # fee collection buffer after the fees call
+CONFIRM_DAYS = 1          # final confirmation = 1 day after fees are received (editable)
+
+STAGE_INFO = {
+    "Selection Call": {"slug": "selection-call", "nav": "1 Selection call", "title": "Selection call", "due": "Selection Call Due", "done": "Call done",
+                       "hint": "Selected participants. Call them with the good news. Due = 2 days after selection."},
+    "Fees Call": {"slug": "fees-call", "nav": "2 Fees call", "title": "Fees call", "due": "Fees Call Due", "done": "Fees call done",
+                  "hint": "Call to explain the fees. Due = the day after the selection call."},
+    "Fee Collection": {"slug": "fee-collection", "nav": "3 Fee collection", "title": "Fee collection", "due": "Fee Deadline", "done": "Fees received",
+                       "hint": "7-day buffer to pay. Overdue ones need a reminder call."},
+    "Final Confirmation": {"slug": "final-confirmation", "nav": "4 Final confirmation", "title": "Final confirmation", "due": "Final Confirmation Due", "done": "Mark confirmed",
+                           "hint": "Confirm by call, then send the confirmation letter / mail."},
+    "Confirmed": {"slug": "confirmed", "nav": "Confirmed", "title": "Confirmed", "due": None, "done": "",
+                  "hint": "Fully confirmed for the workshop."},
+    "Closed": {"slug": "closed", "nav": "Closed", "title": "Closed", "due": None, "done": "",
+               "hint": "Rejected or dropped. You can reopen a person if needed."},
+}
+SLUG_STAGE = {v["slug"]: k for k, v in STAGE_INFO.items()}
+PREV_STAGE = {"Fees Call": "Selection Call", "Fee Collection": "Fees Call", "Final Confirmation": "Fee Collection", "Confirmed": "Final Confirmation"}
+ALL_STAGES = ["Interview"] + list(STAGE_INFO)
+
+def today_ist():
+    return datetime.now(IST).date()
+
+def parse_d(s):
+    try:
+        return date.fromisoformat(str(s or "").strip()[:10])
+    except ValueError:
+        return None
+
+def stage_of(d):
+    s = str(d.get("Stage", "")).strip()
+    if s in ALL_STAGES:
+        return s
+    res = str(d.get("Interview Result", "")).strip().lower()
+    if res == "selected": return "Selection Call"
+    if res in ("rejected", "not selected"): return "Closed"
+    return "Interview"
+
+def due_badge(s):
+    dd = parse_d(s); t = today_ist()
+    if not dd: return ("No date", "soon")
+    n = (dd - t).days
+    if n < 0: return (f"Overdue {-n}d", "overdue")
+    if n == 0: return ("Today", "today")
+    if n == 1: return ("Tomorrow", "soon")
+    return (f"In {n} days", "soon")
+
+def wa_num(mobile):
+    digits = "".join(ch for ch in str(mobile or "") if ch.isdigit())
+    if len(digits) == 10: return "91" + digits
+    if len(digits) == 12 and digits.startswith("91"): return digits
+    return ""
+
+app.jinja_env.globals.update(stage_of=stage_of, due_badge=due_badge, wa_num=wa_num, today_ist=today_ist)
+
+def stage_counts(user=None):
+    counts = {k: 0 for k in ALL_STAGES}
+    with db() as con:
+        for r in con.execute("SELECT * FROM participants"):
+            if user is None or allowed_participant(user, r):
+                counts[stage_of(json.loads(r["data_json"]))] += 1
+    return counts
+
+def back_url(default):
+    b = request.form.get("back", "")
+    return b if b.startswith("/") and not b.startswith("//") else default
+
+def put(con, pid, d, user):
+    now = now_iso(); d["Updated At"] = now; d["Updated By"] = user["email"]
+    con.execute("UPDATE participants SET data_json=?, updated_at=?, updated_by=? WHERE participant_id=?",
+                (json.dumps(d, ensure_ascii=False), now, user["email"], pid))
+
+def add_comment(con, pid, user, text):
+    con.execute("INSERT INTO comments(participant_id,timestamp,user_name,user_role,text) VALUES(?,?,?,?,?)",
+                (pid, now_iso(), user["name"], user["role"], text[:1000]))
+
+def last_comments(con):
+    rows = con.execute("SELECT c.* FROM comments c JOIN (SELECT participant_id, MAX(id) mid FROM comments GROUP BY participant_id) m ON c.id=m.mid").fetchall()
+    return {r["participant_id"]: dict(r) for r in rows}
+
+def set_next(d):
+    info = STAGE_INFO.get(d.get("Stage"))
+    if info and info["due"]:
+        d["Next Action"] = info["title"]; d["Next Action Due Date"] = d.get(info["due"], "")
+    else:
+        d["Next Action"] = "Done" if d.get("Stage") == "Confirmed" else ""; d["Next Action Due Date"] = ""
+
+def advance(d, stage, form, t):
+    if stage == "Selection Call":
+        d["Selection Call Done On"] = t.isoformat(); d["Selection Call Status"] = "Completed"
+        d["Stage"] = "Fees Call"; d["Fees Call Due"] = (t + timedelta(days=FEES_CALL_DAYS)).isoformat()
+    elif stage == "Fees Call":
+        d["Fees Call Done On"] = t.isoformat(); d["Stage"] = "Fee Collection"
+        d["Fee Deadline"] = (t + timedelta(days=BUFFER_DAYS)).isoformat(); d["Fee Status"] = "Pending"
+    elif stage == "Fee Collection":
+        rec = parse_d(form.get("received_on")) or t
+        d["Fee Received On"] = rec.isoformat(); d["Fee Status"] = "Paid"
+        amt = form.get("amount", "").strip()
+        if amt: d["Fee Amount"] = amt
+        d["Stage"] = "Final Confirmation"; d["Final Confirmation Due"] = (rec + timedelta(days=CONFIRM_DAYS)).isoformat()
+    elif stage == "Final Confirmation":
+        batch = form.get("batch", "").strip()
+        if batch: d["Selected Batch"] = batch
+        d["Confirmed On"] = t.isoformat(); d["Batch Confirmation"] = "Confirmed"; d["Stage"] = "Confirmed"
+    set_next(d)
+
+def row_obj(r, cmts, info=None):
+    d = json_data(r)
+    due = d.get(info["due"], "") if info and info["due"] else ""
+    return {"pid": r["participant_id"], "d": d, "due": due, "badge": due_badge(due) if due else None, "cmt": cmts.get(r["participant_id"])}
+
+def active_interviewers(con):
+    return con.execute("SELECT name,email FROM users WHERE role='Interviewer' AND active=1 ORDER BY name").fetchall()
+
+@app.route("/pipeline/<slug>")
+@roles_required("Admin", "Associate")
+def stage_page(slug):
+    user = current_user()
+    stage = SLUG_STAGE.get(slug)
+    if not stage: abort(404)
+    info = STAGE_INFO[stage]
+    with db() as con:
+        cmts = last_comments(con)
+        rows = [row_obj(r, cmts, info) for r in con.execute("SELECT * FROM participants").fetchall() if allowed_participant(user, r) and stage_of(json_data(r)) == stage]
+    if info["due"]:
+        rows.sort(key=lambda x: (x["due"] or "9999", x["d"].get("Name", "")))
+    else:
+        rows.sort(key=lambda x: x["d"].get("Updated At", ""), reverse=True)
+    return render_template("stage.html", stage=stage, info=info, rows=rows, prev=PREV_STAGE.get(stage))
+
+@app.route("/pipeline/interviews")
+@roles_required("Admin", "Associate")
+def assoc_interviews():
+    user = current_user()
+    unscheduled, scheduled, needs = [], [], []
+    with db() as con:
+        cmts = last_comments(con); interviewers = active_interviewers(con)
+        for r in con.execute("SELECT * FROM participants").fetchall():
+            d = json_data(r)
+            if not allowed_participant(user, r) or stage_of(d) != "Interview": continue
+            o = row_obj(r, cmts)
+            res = str(d.get("Interview Result", "")).strip()
+            if res in ("On Hold", "Did Not Turn Up"): needs.append(o)
+            elif not str(d.get("Interview Date & Time", "")).strip() or not str(d.get("Assigned Interviewer Email", "")).strip(): unscheduled.append(o)
+            else: scheduled.append(o)
+    scheduled.sort(key=lambda x: x["d"].get("Interview Date & Time", ""))
+    return render_template("assoc_interviews.html", unscheduled=unscheduled, scheduled=scheduled, needs=needs, interviewers=interviewers)
+
+@app.post("/p/<path:pid>/action")
+@roles_required("Admin", "Associate")
+def p_action(pid):
+    user = current_user(); act = request.form.get("action", ""); back = back_url(url_for("dashboard")); t = today_ist()
+    with db() as con:
+        row = con.execute("SELECT * FROM participants WHERE participant_id=?", (pid,)).fetchone()
+        if not row or not allowed_participant(user, row): abort(404)
+        d = json_data(row); stage = stage_of(d); msg = ""
+        if act == "done" and stage in ("Selection Call", "Fees Call", "Fee Collection", "Final Confirmation"):
+            advance(d, stage, request.form, t); msg = f"{stage} done. Now in: {d['Stage']}"
+        elif act == "set_due":
+            info = STAGE_INFO.get(stage); nd = parse_d(request.form.get("due"))
+            if not (info and info["due"] and nd):
+                flash("Pick a valid date.", "error"); return redirect(back)
+            old = d.get(info["due"], ""); d[info["due"]] = nd.isoformat(); set_next(d)
+            msg = f"{info['due']}: {old or '-'} -> {nd.isoformat()}"
+        elif act == "back":
+            if stage == "Selection Call":
+                d.update({"Stage": "Interview", "Interview Result": "", "Interview Attendance": "Scheduled", "Selected Date": "", "Selection Call Due": ""})
+                d["Next Action"] = "Conduct interview"; d["Next Action Due Date"] = ""; d["Interviewer Seen"] = ""
+            elif stage in PREV_STAGE:
+                d["Stage"] = PREV_STAGE[stage]; set_next(d)
+            else:
+                abort(400)
+            msg = f"Moved back from {stage} to {d['Stage']}"
+        elif act == "drop":
+            reason = request.form.get("reason", "").strip()
+            d["Stage"] = "Closed"; d["Closed Reason"] = reason or f"Dropped at {stage}"; set_next(d)
+            if stage == "Fee Collection": d["Fee Status"] = "Not committed"
+            add_comment(con, pid, user, f"Closed at '{stage}': {d['Closed Reason']}"); msg = f"Closed at {stage}"
+        elif act == "reopen" and stage == "Closed":
+            d.update({"Stage": "Interview", "Interview Result": "", "Closed Reason": "", "Interviewer Seen": ""})
+            d["Interview Attendance"] = "Scheduled" if d.get("Interview Date & Time") else "Not scheduled"; set_next(d); msg = "Reopened"
+        elif act == "mail_sent":
+            d["Confirmation Mail Sent On"] = t.isoformat(); msg = "Confirmation mail marked as sent"
+        elif act == "reschedule" and stage == "Interview":
+            dt = request.form.get("dt", "").strip(); panel = request.form.get("panel", "").strip(); iv = request.form.get("interviewer", "").strip().lower()
+            if not dt or not iv:
+                flash("Choose interview date/time and an Interviewer.", "error"); return redirect(back)
+            u = con.execute("SELECT name,role,active FROM users WHERE email=? COLLATE NOCASE", (iv,)).fetchone()
+            if not u or not u["active"] or u["role"] != "Interviewer":
+                flash("Interviewer must be an active Interviewer account.", "error"); return redirect(back)
+            old = str(d.get("Interview Date & Time", "")).strip(); prev = str(d.get("Interview Result", "")).strip()
+            if old and (old != dt or prev):
+                line = f"{now_iso()[:16].replace('T',' ')} - {old.replace('T',' ')} -> {dt.replace('T',' ')}" + (f" (previous result: {prev})" if prev else "") + f" by {user['name']}"
+                d["Schedule History"] = (str(d.get("Schedule History", "")) + "\n" + line).strip()
+            d.update({"Interview Date & Time": dt, "Interview Panel": panel, "Assigned Interviewer": u["name"], "Assigned Interviewer Email": iv,
+                      "Interview Result": "", "Interview Attendance": "Rescheduled" if old else "Scheduled", "Interviewer Seen": "", "Next Action": "Conduct interview"})
+            con.execute("UPDATE participants SET assigned_interviewer_email=? WHERE participant_id=?", (iv, pid))
+            msg = f"Interview set for {dt.replace('T',' ')} with {u['name']}"
+        else:
+            abort(400)
+        put(con, pid, d, user); log_activity(con, pid, "Pipeline: " + act, user, msg)
+    flash(msg or "Saved.", "success")
+    return redirect(back)
+
+@app.post("/p/<path:pid>/comment")
+@login_required
+def p_comment(pid):
+    user = current_user(); text = request.form.get("text", "").strip(); back = back_url(url_for("participant_card", pid=pid))
+    with db() as con:
+        row = con.execute("SELECT * FROM participants WHERE participant_id=?", (pid,)).fetchone()
+        if not row or not allowed_participant(user, row): abort(404)
+        if text:
+            add_comment(con, pid, user, text); log_activity(con, pid, "Comment added", user, text[:120])
+    return redirect(back)
+
+@app.post("/p/<path:pid>/result")
+@roles_required("Interviewer", "Admin")
+def p_result(pid):
+    user = current_user(); res = request.form.get("result", "").strip(); remarks = request.form.get("remarks", "").strip(); t = today_ist()
+    back = back_url(url_for("my_interviews"))
+    if res not in RESULTS:
+        flash("Choose one of the four outcomes.", "error"); return redirect(back)
+    with db() as con:
+        row = con.execute("SELECT * FROM participants WHERE participant_id=?", (pid,)).fetchone()
+        if not row: abort(404)
+        if user["role"] == "Interviewer" and (row["assigned_interviewer_email"] or "").lower() != user["email"].lower(): abort(403)
+        d = json_data(row)
+        d["Interview Result"] = res; d["Interview Attendance"] = "Did Not Turn Up" if res == "Did Not Turn Up" else "Completed"
+        d["Interviewed By"] = user["name"]; d["Interview Result On"] = t.isoformat()
+        if res == "Selected":
+            d["Stage"] = "Selection Call"; d["Selected Date"] = t.isoformat()
+            d["Selection Call Due"] = (t + timedelta(days=SELECTION_CALL_DAYS)).isoformat()
+        elif res == "Rejected":
+            d["Stage"] = "Closed"; d["Closed Reason"] = "Rejected at interview"
+        else:
+            d["Stage"] = "Interview"
+        set_next(d)
+        if res == "On Hold": d["Next Action"] = "Decide on hold"
+        if res == "Did Not Turn Up": d["Next Action"] = "Reschedule interview"
+        add_comment(con, pid, user, f"Interview result: {res}." + (f" {remarks}" if remarks else ""))
+        put(con, pid, d, user); log_activity(con, pid, "Interview result", user, res)
+    flash(f"Result saved: {res}.", "success")
+    return redirect(back)
+
+@app.route("/my-interviews")
+@roles_required("Interviewer", "Admin")
+def my_interviews():
+    user = current_user(); t = today_ist(); pending, done = [], []
+    with db() as con:
+        if user["role"] == "Interviewer":
+            rows = con.execute("SELECT * FROM participants WHERE assigned_interviewer_email=? COLLATE NOCASE", (user["email"],)).fetchall()
+        else:
+            rows = con.execute("SELECT * FROM participants").fetchall()
+        cmts = last_comments(con)
+        for r in rows:
+            d = json_data(r); o = row_obj(r, cmts)
+            if stage_of(d) == "Interview" and result_blank(d) and str(d.get("Interview Date & Time", "")).strip():
+                dd = parse_d(d.get("Interview Date & Time"))
+                o["new"] = not d.get("Interviewer Seen"); o["when"] = due_badge(dd.isoformat()) if dd else None
+                pending.append(o)
+            elif str(d.get("Interview Result", "")).strip() in RESULTS:
+                done.append(o)
+        if user["role"] == "Interviewer":
+            for o in pending:
+                if o["new"]:
+                    o["d"]["Interviewer Seen"] = now_iso()
+                    con.execute("UPDATE participants SET data_json=? WHERE participant_id=?", (json.dumps(o["d"], ensure_ascii=False), o["pid"]))
+    pending.sort(key=lambda x: x["d"].get("Interview Date & Time", ""))
+    done.sort(key=lambda x: x["d"].get("Updated At", ""), reverse=True)
+    today_n = sum(1 for o in pending if o["when"] and o["when"][0] == "Today")
+    tomorrow_n = sum(1 for o in pending if o["when"] and o["when"][0] == "Tomorrow")
+    return render_template("my_interviews.html", pending=pending, done=done[:15], today_n=today_n, tomorrow_n=tomorrow_n,
+                           new_n=sum(1 for o in pending if o["new"]))
+
+@app.route("/card/<path:pid>")
+@login_required
+def participant_card(pid):
+    user = current_user()
+    with db() as con:
+        row = con.execute("SELECT * FROM participants WHERE participant_id=?", (pid,)).fetchone()
+        if not row or not allowed_participant(user, row): abort(404)
+        comments = con.execute("SELECT * FROM comments WHERE participant_id=? ORDER BY id DESC", (pid,)).fetchall()
+        logs = con.execute("SELECT * FROM activity_log WHERE participant_id=? ORDER BY id DESC LIMIT 60", (pid,)).fetchall()
+    d = json_data(row)
+    return render_template("card.html", pid=pid, d=d, stage=stage_of(d), comments=comments, logs=logs)
+
+@app.route("/p/<path:pid>/letter")
+@roles_required("Admin", "Associate")
+def confirmation_letter(pid):
+    user = current_user()
+    with db() as con:
+        row = con.execute("SELECT * FROM participants WHERE participant_id=?", (pid,)).fetchone()
+    if not row or not allowed_participant(user, row): abort(404)
+    return render_template("letter.html", pid=pid, d=json_data(row))
 
 @app.route("/health")
 def health():
