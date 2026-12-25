@@ -1,0 +1,9 @@
+{% extends "base.html" %}{% block content %}
+<section class="panel" style="max-width:560px"><h2>Add participant</h2><p class="muted">Fill these 4 things. The interview then appears in the chosen Interviewer's login.</p>
+<form method="post" action="{{ url_for('save_participant') }}"><input type="hidden" name="_csrf" value="{{ csrf_token }}"><input type="hidden" name="participant_id" value="">
+<div class="field" style="margin:12px 0"><label>Name</label><input name="Name" required autofocus></div>
+<div class="field" style="margin:12px 0"><label>Mobile number</label><input name="Mobile" inputmode="tel" required></div>
+<div class="field" style="margin:12px 0"><label>Interview date &amp; time</label><input type="datetime-local" name="Interview Date & Time" required></div>
+<div class="field" style="margin:12px 0"><label>Interviewer (the interview goes to this person's login)</label><select name="Assigned Interviewer Email" required><option value="">Select Interviewer</option>{% for iv in interviewers %}<option value="{{ iv.email }}">{{ iv.name }}</option>{% endfor %}</select></div>
+{% if not interviewers %}<p class="danger-text">No Interviewer accounts yet. Ask the Admin to create one in Team access.</p>{% endif %}
+<p><button class="primary" type="submit">Save</button> <a class="btn" href="{{ url_for('assoc_interviews') }}">Cancel</a></p></form></section>{% endblock %}

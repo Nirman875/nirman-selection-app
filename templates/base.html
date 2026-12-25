@@ -14,17 +14,19 @@
 {% if current_user %}
 <nav class="nav">
 {% if current_user.role=='Interviewer' %}
-<a href="{{ url_for('my_interviews') }}" class="{{ 'active' if request.endpoint=='my_interviews' else '' }}">My interviews</a>
-<a href="{{ url_for('profile') }}" class="{{ 'active' if request.endpoint=='profile' else '' }}">My profile</a>
+<a href="{{ url_for('my_interviews') }}" class="active">My interviews</a>
+{% elif current_user.role=='Associate' %}
+<a href="{{ url_for('new_participant') }}" class="{{ 'active' if request.endpoint=='new_participant' else '' }}">+ Add participant</a>
+<a href="{{ url_for('assoc_interviews') }}" class="{{ 'active' if request.endpoint=='assoc_interviews' else '' }}">Interviews <span class="badge">{{ nav_counts.get('Interview',0) }}</span></a>
+{% for st in ['Selection Call','Fees Call','Fee Collection','Final Confirmation','Confirmed'] %}{% set info=STAGE_INFO[st] %}<a href="{{ url_for('stage_page', slug=info.slug) }}" class="{{ 'active' if request.view_args and request.view_args.get('slug')==info.slug else '' }}">{{ info.nav }} <span class="badge">{{ nav_counts.get(st,0) }}</span></a>{% endfor %}
 {% else %}
 <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint=='dashboard' else '' }}">Dashboard</a>
 <a href="{{ url_for('new_participant') }}" class="{{ 'active' if request.endpoint=='new_participant' else '' }}">+ Add participant</a>
 <a href="{{ url_for('assoc_interviews') }}" class="{{ 'active' if request.endpoint=='assoc_interviews' else '' }}">Interviews <span class="badge">{{ nav_counts.get('Interview',0) }}</span></a>
 {% for st, info in STAGE_INFO.items() %}<a href="{{ url_for('stage_page', slug=info.slug) }}" class="{{ 'active' if request.view_args and request.view_args.get('slug')==info.slug else '' }}">{{ info.nav }} <span class="badge">{{ nav_counts.get(st,0) }}</span></a>{% endfor %}
 <a href="{{ url_for('participants') }}" class="{{ 'active' if request.endpoint=='participants' else '' }}">All participants</a>
-{% if current_user.role=='Admin' %}<a href="{{ url_for('history') }}" class="{{ 'active' if request.endpoint=='history' else '' }}">Activity history</a><a href="{{ url_for('team') }}" class="{{ 'active' if request.endpoint in ['team','save_user'] else '' }}">Team access</a>{% endif %}
+<a href="{{ url_for('history') }}" class="{{ 'active' if request.endpoint=='history' else '' }}">Activity history</a><a href="{{ url_for('team') }}" class="{{ 'active' if request.endpoint in ['team','save_user'] else '' }}">Team access</a>
 <a href="{{ url_for('import_data') }}" class="{{ 'active' if request.endpoint=='import_data' else '' }}">Import</a><a href="{{ url_for('export_xlsx') }}">Export Excel</a>
-<a href="{{ url_for('profile') }}" class="{{ 'active' if request.endpoint=='profile' else '' }}">My profile</a>
 {% endif %}
 </nav>
 {% endif %}
